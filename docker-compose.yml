@@ -1,0 +1,379 @@
+# ============================================================
+# docker-compose.yml — 一键启动整个系统 小白版注释
+# ============================================================
+# 一个命令启动 6 个容器：数据库 + 存储 + Server + Agent + 后台 + 前端
+# 用法：docker compose up
+# 注意：本 Compose 面向本地开发/演示，显式使用 development + insecure 传输；
+# 生产部署请使用 deploy/kubernetes 中的 Secret/ConfigMap 模板替换凭据和证书。
+#
+# YAML 语法小课堂：
+#   缩进表示层级（只能用空格，不能用 Tab）
+#   key: value  = 键值对
+#   - item      = 数组元素
+#   # 注释       = 行注释
+# ============================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  # 本地验收用 Go pprof 服务；生产任务可填写任意 Agent 可访问的 pprof_url。
+  pprof_demo:
+    logging: *default-logging
+    build:
+      context: ./pprof_demo
+    ports:
+      - "6060:6060"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:6060/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ========================================================
+  # PostgreSQL — 数据库
+  # 存用户、任务、Agent 等所有业务数据
+  # ========================================================
+  postgres:
+    logging: *default-logging
+    image: postgres:14 # 用官方 PostgreSQL 14 镜像
+    environment:
+      # 环境变量（相当于配置）
+      POSTGRES_PASSWORD: dev # 数据库密码
+      POSTGRES_DB: drop # 创建的数据库名
+    ports:
+      - "${POSTGRES_PORT:-15432}:5432" # 映射端口：主机:容器，默认避开宿主已有 PostgreSQL
+    volumes:
+      - pgdata:/var/lib/postgresql/data # 数据持久化（删容器不丢数据）
+    healthcheck:
+      # 健康检查
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ========================================================
+  # MinIO — 对象存储（替代腾讯云 COS）
+  # 存 Agent 采集的 perf.data 等大文件
+  # ========================================================
+  minio:
+    logging: *default-logging
+    image: minio/minio:latest
+    command: server /data --console-address ":9001" # 启动服务
+    environment:
+      MINIO_ROOT_USER: drop # 管理员用户名
+      MINIO_ROOT_PASSWORD: dropdrop # 管理员密码
+    ports:
+      - "9000:9000" # S3 API 端口
+      - "9001:9001" # Web 管理界面端口
+    volumes:
+      - miniodata:/data # 数据持久化
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # MinIO 初始化：创建 bucket 并设为公开读取（火焰图 SVG 可直接访问）
+  minio-init:
+    logging: *default-logging
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c " mc alias set myminio http://minio:9000 drop dropdrop; mc mb --ignore-existing myminio/drop-data; mc anonymous set public myminio/drop-data; mc anonymous set private myminio/drop-data/continuous/v2/; echo 'MinIO init: bucket=drop-data, policy=public (continuous/v2 anonymous read denied)'; "
+
+  # ========================================================
+  # drop_server — C++ 调度中心
+  # 接收心跳、派发任务、收结果
+  # ========================================================
+  drop_server:
+    logging: *default-logging
+    build:
+      # 从 Dockerfile 构建（不从镜像仓库拉）
+      context: ./drop # Dockerfile 所在目录
+      dockerfile: Dockerfile
+    command: ./drop_server # 容器启动后执行的命令
+    ports:
+      - "50051:50051" # gRPC 端口
+    depends_on:
+      # 依赖：等 postgres 就绪再启动
+      postgres:
+        condition: service_healthy
+
+  # ========================================================
+  # drop_agent — C++ 采集探针
+  # 运行在被监控机器上，执行 perf 等采集工具
+  # ========================================================
+  drop_agent:
+    logging: *default-logging
+    stop_grace_period: 30s
+    build:
+      context: ./drop
+      dockerfile: Dockerfile
+    command: ./drop_agent localhost:50051 # network_mode=host 时用 localhost 访问 drop_server
+    environment:
+      DROP_PERF_BIN: "/usr/local/bin/perf-real"
+      DROP_AGENT_HOSTNAME: "cloud-server-203-0-113-10"
+      DROP_AGENT_IP: "203.0.113.10"
+      # 阶段 4 Release C：Agent v2 对象布局（tasks/{tid}/attempts/{aid}/raw/...）
+      DROP_AGENT_LAYOUT_V2: "${DROP_AGENT_LAYOUT_V2:-true}"
+      DROP_NATIVE_CP_ENABLED: "${DROP_NATIVE_CP_ENABLED:-true}"
+      DROP_NATIVE_CP_EBPF_ENABLED: "${DROP_NATIVE_CP_EBPF_ENABLED:-true}"
+      DROP_NATIVE_CP_SIGNALS: "${DROP_NATIVE_CP_SIGNALS:-cpu,io,sched}"
+      DROP_NATIVE_CP_CPU_BACKENDS: "${DROP_NATIVE_CP_CPU_BACKENDS:-perf}"
+      DROP_NATIVE_CP_CORE_OBJECT: "/app/native_cp.bpf.o"
+      # 云 VM 硬件 cycles 计数器可能冻结，perf 默认 cycles 采不到样本；
+      # 默认改用软件事件 cpu-clock（Step 1 实测），可覆盖。
+      DROP_NATIVE_CP_PERF_EVENT: "${DROP_NATIVE_CP_PERF_EVENT:-cpu-clock}"
+      DROP_NATIVE_CP_PYTHON_FALLBACK_ENABLED: "${DROP_NATIVE_CP_PYTHON_FALLBACK_ENABLED:-true}"
+      DROP_NATIVE_CP_PYTHON_MAX_PROCESSES: "${DROP_NATIVE_CP_PYTHON_MAX_PROCESSES:-4}"
+      DROP_NATIVE_CP_PYTHON_RATE_HZ: "${DROP_NATIVE_CP_PYTHON_RATE_HZ:-19}"
+      DROP_NATIVE_CP_PYTHON_RSS_ENABLED: "${DROP_NATIVE_CP_PYTHON_RSS_ENABLED:-true}"
+      DROP_NATIVE_CP_PYTHON_RSS_MAX_PROCESSES: "${DROP_NATIVE_CP_PYTHON_RSS_MAX_PROCESSES:-128}"
+      # 阶段四：逐语言独立开关（默认开启，单语言问题可单独关闭）
+      DROP_CONTINUOUS_GORESYM: "${DROP_CONTINUOUS_GORESYM:-true}"
+      DROP_CONTINUOUS_JAVA_PERFMAP: "${DROP_CONTINUOUS_JAVA_PERFMAP:-true}"
+      DROP_CONTINUOUS_NODE_PERFMAP: "${DROP_CONTINUOUS_NODE_PERFMAP:-true}"
+      DROP_CONTINUOUS_PYTHON_PERF: "${DROP_CONTINUOUS_PYTHON_PERF:-true}"
+      DROP_CONTINUOUS_PYSPY_FALLBACK: "${DROP_CONTINUOUS_PYSPY_FALLBACK:-true}"
+      DROP_NATIVE_CP_CALL_GRAPH: "${DROP_NATIVE_CP_CALL_GRAPH:-fp}"
+      # 当前测试内核上 py-spy --native 可触发 UNW_EINVAL；默认关闭，
+      # 有可用 native unwinder 的环境可显式开启，失败时仍会自动降级。
+      DROP_NATIVE_CP_PYSPY_NATIVE: "${DROP_NATIVE_CP_PYSPY_NATIVE:-false}"
+      DROP_NATIVE_CP_PYTHON_HOST_MAX_PROCESSES: "${DROP_NATIVE_CP_PYTHON_HOST_MAX_PROCESSES:-2}"
+      DROP_NATIVE_CP_MEMRAY_INGEST_ENABLED: "${DROP_NATIVE_CP_MEMRAY_INGEST_ENABLED:-true}"
+      # io/sched histogram 采集时长（秒），默认比 CPU 窗口短 3s，避免拖长窗口
+      DROP_NATIVE_CP_HISTOGRAM_SEC: "${DROP_NATIVE_CP_HISTOGRAM_SEC:-}"
+      DROP_BTF_PATH: "${DROP_BTF_PATH:-}"
+      DROP_NATIVE_CP_API_BASE_URL: "${DROP_NATIVE_CP_API_BASE_URL:-http://127.0.0.1:8191}"
+      DROP_NATIVE_CP_SPOOL_DIR: "/var/lib/mini-drop/continuous-spool"
+      DROP_NATIVE_CP_SPOOL_MAX_BYTES: "${DROP_NATIVE_CP_SPOOL_MAX_BYTES:-1073741824}"
+      DROP_NATIVE_CP_SPOOL_MIN_FREE_BYTES: "${DROP_NATIVE_CP_SPOOL_MIN_FREE_BYTES:-1073741824}"
+      DROP_NATIVE_CP_RETRY_MAX_SEC: "${DROP_NATIVE_CP_RETRY_MAX_SEC:-300}"
+      DROP_GO_SYMBOL_CACHE_DIR: "/var/lib/mini-drop/symbol-cache"
+      DROP_GO_SYMBOL_TIMEOUT_SEC: "${DROP_GO_SYMBOL_TIMEOUT_SEC:-120}"
+      # GoReSym 解析大型 stripped Go ELF 时可能占用数 GiB；用 Go runtime
+      # 软上限配合容器硬上限，避免小内存宿主机进入 swap 风暴。
+      DROP_GO_SYMBOL_MEMORY_LIMIT: "${DROP_GO_SYMBOL_MEMORY_LIMIT:-1024MiB}"
+      DROP_GO_SYMBOL_GOGC: "${DROP_GO_SYMBOL_GOGC:-20}"
+      DROP_GO_SYMBOL_CACHE_MAX_BYTES: "${DROP_GO_SYMBOL_CACHE_MAX_BYTES:-268435456}"
+      DROP_GO_SYMBOL_CACHE_MAX_FILES: "${DROP_GO_SYMBOL_CACHE_MAX_FILES:-256}"
+      # 整机磁盘采集的 statvfs 路径：容器 overlay 容量无意义，指向宿主机
+      # 根分区上的绑定目录（/tmp 挂载宿主根分区），页面统一标记为"系统盘 /"。
+      DROP_HOST_DISK_MOUNT: "${DROP_HOST_DISK_MOUNT:-/tmp}"
+    cpus: "${DROP_AGENT_CPU_LIMIT:-1.0}"
+    mem_limit: "${DROP_AGENT_MEMORY_LIMIT:-2g}"
+    memswap_limit: "${DROP_AGENT_MEMORY_LIMIT:-2g}"
+    network_mode: host # 使用宿主机网络（需要 perf 权限）
+    privileged: true # 特权模式（perf 需要）
+    pid: host # 使用宿主机 PID 命名空间
+    security_opt:
+      - apparmor:unconfined # bpftrace 访问 tracefs/debugfs 时避免被 AppArmor 拦截
+    cap_add:
+      # 添加 Linux 能力
+      - SYS_ADMIN
+      - SYS_PTRACE
+      - PERFMON
+      - BPF
+      - SYS_RESOURCE
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - /sys/kernel/debug:/sys/kernel/debug:rw
+      - /sys/kernel/tracing:/sys/kernel/tracing:rw
+      - /sys/kernel/tracing:/sys/kernel/debug/tracing:rw
+      - /sys/fs/bpf:/sys/fs/bpf:rw
+      - /lib/modules:/lib/modules:ro
+      # async-profiler 的 collapsed 输出由宿主 JVM 直接写文件（JVM 命名空间），
+      # 共享 /tmp 让容器内 agent 能读到 asprof 产物（否则 resultCode=-6 产物缺失）。
+      - /tmp:/tmp
+      # Phase 5 验收：把 agent 配置文件挂进容器，让 CleanupWorker 的
+      # cleanupIntervalSec/taskDirRetentionSec/orphanPidGraceSec 等参数
+      # 能在验收时调整生效（镜像本身未打包 etc/agent_config.json）。
+      - ./drop/etc/agent_config.json:/app/etc/agent_config.json:ro
+      - /var/lib/mini-drop/continuous-spool:/var/lib/mini-drop/continuous-spool
+      - gosymbolcache:/var/lib/mini-drop/symbol-cache
+    depends_on:
+      - drop_server
+
+  # ========================================================
+  # apiserver — Go HTTP 后台
+  # 前端和底层系统之间的"中间人"
+  # ========================================================
+  apiserver:
+    logging: *default-logging
+    build:
+      context: ./apiserver
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8191:8191" # HTTP API 端口
+    environment:
+      PG_DSN: "host=postgres user=postgres password=dev dbname=drop sslmode=disable"
+      DROP_GRPC: "drop_server:50051" # drop_server 的地址
+      MINI_DROP_ENV: "development"
+      ALLOW_INSECURE_TRANSPORT: "true"
+      METRICS_ENABLED: "true"
+      PROFILE_ENABLED: "true"
+      AGENT_DISCOVERY_EXTRA_IPS: "203.0.113.10" # 远端 drop_agent 自报该 IP 后，首页会显示独立远程主机
+      S3_ENDPOINT: "minio:9000" # MinIO 地址（Docker 内部网络）
+      S3_PUBLIC_ENDPOINT: "localhost:9000" # 浏览器访问地址（预签名 URL 用）
+      S3_ACCESS_KEY: "drop"
+      S3_SECRET_KEY: "dropdrop"
+      RETENTION_ENABLED: "${RETENTION_ENABLED:-true}"
+      ARTIFACT_RAW_RETENTION_HOURS: "24"
+      ARTIFACT_RESULT_RETENTION_HOURS: "720"
+      RETENTION_CLEANUP_INTERVAL_SEC: "300"
+      RETENTION_BATCH_LIMIT: "1000"
+      # 存储阶段一：Artifact 生命周期闭环运行模式（observe/enforce）
+      ARTIFACT_LIFECYCLE_MODE: "${ARTIFACT_LIFECYCLE_MODE:-observe}"
+      ARTIFACT_LIFECYCLE_RECONCILE_INTERVAL_SEC: "${ARTIFACT_LIFECYCLE_RECONCILE_INTERVAL_SEC:-300}"
+      ARTIFACT_LIFECYCLE_RECONCILE_BATCH: "${ARTIFACT_LIFECYCLE_RECONCILE_BATCH:-2000}"
+      ARTIFACT_NOT_BEFORE_PROTECTION_HOURS: "${ARTIFACT_NOT_BEFORE_PROTECTION_HOURS:-24}"
+      ARTIFACT_RAW_LARGE_HOURS: "${ARTIFACT_RAW_LARGE_HOURS:-24}"
+      ARTIFACT_RAW_PORTABLE_HOURS: "${ARTIFACT_RAW_PORTABLE_HOURS:-168}"
+      ARTIFACT_INTERMEDIATE_HOURS: "${ARTIFACT_INTERMEDIATE_HOURS:-24}"
+      ARTIFACT_DIAGNOSTIC_HOURS: "${ARTIFACT_DIAGNOSTIC_HOURS:-72}"
+      # 阶段 4：被新代次替换的旧代 RESULT/INTERMEDIATE 保留时长（小时）
+      ARTIFACT_SUPERSEDED_RESULT_HOURS: "${ARTIFACT_SUPERSEDED_RESULT_HOURS:-72}"
+      ARTIFACT_MANIFEST_PERMANENT: "${ARTIFACT_MANIFEST_PERMANENT:-true}"
+      # 阶段 4：单次采样最终存储模型发布开关（Release B/C/D）
+      SINGLE_SHOT_LAYOUT_V2_ENABLED: "${SINGLE_SHOT_LAYOUT_V2_ENABLED:-true}"
+      ANALYSIS_GENERATIONS_ENABLED: "${ANALYSIS_GENERATIONS_ENABLED:-true}"
+      ANALYSIS_REANALYZE_ENABLED: "${ANALYSIS_REANALYZE_ENABLED:-true}"
+      STORAGE_DISK_PATH: "${STORAGE_DISK_PATH:-/tmp}"
+      # 40GiB 小盘部署：>1GiB 可采集，1–2GiB 告警，<512MiB 硬暂停。
+      STORAGE_WARNING_FREE_BYTES: "${STORAGE_WARNING_FREE_BYTES:-2147483648}"
+      STORAGE_CRITICAL_FREE_BYTES: "${STORAGE_CRITICAL_FREE_BYTES:-1073741824}"
+      STORAGE_MIN_FREE_BYTES: "${STORAGE_MIN_FREE_BYTES:-536870912}"
+      # 存储阶段二：物理 Blob（扩展发布 A→B→C，默认全部关闭 = 兼容 Reader）
+      # A：兼容 schema + Reader + 指标（开关全关）。
+      # B：开 BLOB_BACKFILL_ENABLED / BLOB_MIGRATION_ENABLED（kallsyms→ELF→结果）。
+      # C：24h 宽限后开 BLOB_GC_ENABLED。
+      BLOB_BACKFILL_ENABLED: "${BLOB_BACKFILL_ENABLED:-false}"
+      BLOB_MIGRATION_ENABLED: "${BLOB_MIGRATION_ENABLED:-false}"
+      BLOB_GC_ENABLED: "${BLOB_GC_ENABLED:-false}"
+      BLOB_MIN_COMPRESS_BYTES: "${BLOB_MIN_COMPRESS_BYTES:-4096}"
+      BLOB_GC_SAFE_GRACE_HOURS: "${BLOB_GC_SAFE_GRACE_HOURS:-24}"
+      BLOB_MIGRATION_BATCH: "${BLOB_MIGRATION_BATCH:-50}"
+      BLOB_MIGRATION_INTERVAL_SEC: "${BLOB_MIGRATION_INTERVAL_SEC:-60}"
+      BLOB_MIGRATE_KALLSYMS: "${BLOB_MIGRATE_KALLSYMS:-true}"
+      BLOB_MIGRATE_ELF: "${BLOB_MIGRATE_ELF:-true}"
+      BLOB_MIGRATE_RESULTS: "${BLOB_MIGRATE_RESULTS:-true}"
+      CONTINUOUS_SUMMARY_RETENTION_HOURS: "168"
+      # 阶段三：内建持续剖析块存储（compactor）
+      # 每个 session 每小时一个 gzip 压缩块；开启后查询自动按 object_key+batch_bid
+      # 加载块（旧分钟对象兼容读取），未开启时行为与阶段二完全一致。
+      CONTINUOUS_BLOCK_ENABLED: "${CONTINUOUS_BLOCK_ENABLED:-true}"
+      CONTINUOUS_BLOCK_WINDOW_SEC: "${CONTINUOUS_BLOCK_WINDOW_SEC:-3600}"
+      CONTINUOUS_BLOCK_COMPACTION_DELAY_SEC: "${CONTINUOUS_BLOCK_COMPACTION_DELAY_SEC:-600}"
+      CONTINUOUS_BLOCK_COMPACTION_INTERVAL_SEC: "${CONTINUOUS_BLOCK_COMPACTION_INTERVAL_SEC:-300}"
+      # 阶段五：Continuous Parquet Block v2
+      # 保留 v1 作为兼容基线与回退源；mode=off|shadow|prefer|enforce（默认 off）。
+      # off：不写 v2、查询全走 v1；shadow：v2 双写+v1 查询；prefer：v2 优先
+      # 缺口回退 v1；enforce：停 v1 小时块、24h 回滚窗口后分批删 v1。
+      CONTINUOUS_PARQUET_MODE: "${CONTINUOUS_PARQUET_MODE:-off}"
+      CONTINUOUS_PARQUET_TENANT: "${CONTINUOUS_PARQUET_TENANT:-default}"
+      CONTINUOUS_PARQUET_RAW_RETENTION_HOURS: "${CONTINUOUS_PARQUET_RAW_RETENTION_HOURS:-24}"
+      CONTINUOUS_PARQUET_5M_RETENTION_HOURS: "${CONTINUOUS_PARQUET_5M_RETENTION_HOURS:-168}"
+      CONTINUOUS_PARQUET_1H_RETENTION_HOURS: "${CONTINUOUS_PARQUET_1H_RETENTION_HOURS:-720}"
+      CONTINUOUS_QUOTA_BYTES: "${CONTINUOUS_QUOTA_BYTES:-4294967296}"
+      CONTINUOUS_QUOTA_TARGET_BYTES: "${CONTINUOUS_QUOTA_TARGET_BYTES:-3774873600}"
+      CONTINUOUS_STAGING_MINUTES_RETENTION: "${CONTINUOUS_STAGING_MINUTES_RETENTION:-120}"
+      CONTINUOUS_PARQUET_ROW_GROUP_TARGET_BYTES: "${CONTINUOUS_PARQUET_ROW_GROUP_TARGET_BYTES:-16777216}"
+      CONTINUOUS_PARQUET_MAX_PART_BYTES: "${CONTINUOUS_PARQUET_MAX_PART_BYTES:-134217728}"
+      CONTINUOUS_PARQUET_SHADOW_BACKFILL_HOURS: "${CONTINUOUS_PARQUET_SHADOW_BACKFILL_HOURS:-1}"
+      CONTINUOUS_PARQUET_RECONCILE_INTERVAL_SEC: "${CONTINUOUS_PARQUET_RECONCILE_INTERVAL_SEC:-300}"
+      CONTINUOUS_PARQUET_BLOCK_INTERVAL_SEC: "${CONTINUOUS_PARQUET_BLOCK_INTERVAL_SEC:-300}"
+      CONTINUOUS_PARQUET_V1_ROLLBACK_WINDOW_HOURS: "${CONTINUOUS_PARQUET_V1_ROLLBACK_WINDOW_HOURS:-24}"
+      CONTINUOUS_PARQUET_V1_DELETE_BATCH: "${CONTINUOUS_PARQUET_V1_DELETE_BATCH:-200}"
+      CONTINUOUS_PARQUET_MIN_FREE_RESERVE: "${CONTINUOUS_PARQUET_MIN_FREE_RESERVE:-536870912}"
+      CONTINUOUS_PARQUET_RECOVER_HYSTERESIS_BYTES: "${CONTINUOUS_PARQUET_RECOVER_HYSTERESIS_BYTES:-134217728}"
+      CONTINUOUS_PARQUET_RECOVERY_CHECKS: "${CONTINUOUS_PARQUET_RECOVERY_CHECKS:-2}"
+      # 阶段六：细粒度目录瘦身（默认 off；Release 6B 起 shadow/observe 观察）
+      CONTINUOUS_FINE_ROW_GC_MODE: "${CONTINUOUS_FINE_ROW_GC_MODE:-off}"
+      CONTINUOUS_HOT_METADATA_RETENTION_MINUTES: "${CONTINUOUS_HOT_METADATA_RETENTION_MINUTES:-120}"
+      CONTINUOUS_FINE_ROW_GC_BATCH: "${CONTINUOUS_FINE_ROW_GC_BATCH:-1000}"
+      CONTINUOUS_COVERAGE_RETENTION_HOURS: "${CONTINUOUS_COVERAGE_RETENTION_HOURS:-720}"
+      CONTINUOUS_MIGRATION_FAILURE_RETRY_LIMIT: "${CONTINUOUS_MIGRATION_FAILURE_RETRY_LIMIT:-3}"
+      # 阶段六：migration receipt 保留期（小时，默认 72）。超过保留期且对应
+      # profile_batches.bid 已不存在的 batch receipt 在维护周期内被回收，
+      # 防止 receipt 无界增长。
+      CONTINUOUS_MIGRATION_RECEIPT_RETENTION_HOURS: "${CONTINUOUS_MIGRATION_RECEIPT_RETENTION_HOURS:-72}"
+    extra_hosts:
+      - "localhost:host-gateway" # 让容器内也能通过 localhost 访问宿主机上的 MinIO 端口
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      drop_server:
+        condition: service_started
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:8191/healthz >/dev/null 2>&1" ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  # ========================================================
+  # analysis — Python 分析引擎（守护模式）
+  # 轮询数据库中已完成的任务，自动触发火焰图/热点/建议分析
+  # ========================================================
+  analysis:
+    logging: *default-logging
+    build:
+      context: ./analysis
+      dockerfile: Dockerfile
+    environment:
+      PG_DSN: "host=postgres user=postgres password=dev dbname=drop sslmode=disable"
+      MINI_DROP_ENV: "development"
+      ALLOW_INSECURE_TRANSPORT: "true"
+      S3_ENDPOINT: "minio:9000"
+      S3_ACCESS_KEY: "drop"
+      S3_SECRET_KEY: "dropdrop"
+      ANALYSIS_WORK_ROOT: "/tmp/mini-drop-analysis"
+      # 阶段 4：被替换旧代产物保留时长（与 apiserver 一致，finalize 切换时写 expires_at）
+      ARTIFACT_SUPERSEDED_RESULT_HOURS: "${ARTIFACT_SUPERSEDED_RESULT_HOURS:-72}"
+      # 阶段二：单次 CPU 采样标准 pprof 转换模式（observe/enforce）。
+      # observe：生成并校验 pprof，失败只记录指标不影响原分析结果。
+      # enforce：pprof 失败导致 AnalysisJob 重试，达上限后任务失败。
+      PORTABLE_PROFILE_MODE: "${PORTABLE_PROFILE_MODE:-observe}"
+    depends_on:
+      - postgres
+      - minio
+    entrypoint: [ "python3", "analysis_daemon.py", "--interval", "5" ]
+
+  # ========================================================
+  # web_frontend — React 前端（Nginx 托管）
+  # 用户浏览器访问的就是这个
+  # ========================================================
+  web_frontend:
+    logging: *default-logging
+    build:
+      context: ./web_frontend
+      dockerfile: Dockerfile
+    ports:
+      - "80:80" # 浏览器默认 HTTP 端口
+    environment:
+      HOST_URL: "http://localhost:8191" # API 后台地址
+    depends_on:
+      apiserver:
+        condition: service_healthy
+
+# ============================================================
+# 数据卷（Docker 管理的持久化存储）
+# 删掉容器数据还在，除非手动 docker volume rm
+# ============================================================
+volumes:
+  pgdata:
+  miniodata:
+  gosymbolcache:
