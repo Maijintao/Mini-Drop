@@ -32,13 +32,68 @@ import ContinuousSessionDetailPage from './pages/ContinuousSessionDetailPage';
 // CSS 样式
 // ============================================================
 const styles = {
-    header: { background: '#1a1a2e', color: '#fff', padding: '16px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' },
-    nav: { display: 'flex', gap: 20, alignItems: 'center' },
-    navLink: { color: '#a0a0c0', textDecoration: 'none', fontSize: 16 },
-    userInfo: { color: '#fff', fontSize: 14, display: 'flex', alignItems: 'center', gap: 8 },
-    logoutBtn: { background: 'transparent', color: '#f44336', border: '1px solid #f44336', padding: '4px 12px', borderRadius: 4, cursor: 'pointer', fontSize: 12 },
-    loadingScreen: { display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh', background: '#f0f2f5', color: '#999', fontSize: 18 },
+    header: {
+        background: '#FFFFFF',
+        color: '#1C1A17',
+        padding: '14px 28px',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        borderBottom: '1px solid rgba(28, 26, 23, 0.10)',
+    },
+    brandRow: { display: 'flex', alignItems: 'center', gap: 10 },
+    brandText: { display: 'flex', alignItems: 'baseline', gap: 10 },
+    nav: { display: 'flex', gap: 18, alignItems: 'center' },
+    navLink: { color: '#524C43', textDecoration: 'none', fontSize: 14, fontWeight: 500 },
+    userInfo: {
+        color: '#1C1A17',
+        fontSize: 13,
+        fontWeight: 500,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 7,
+        padding: '4px 10px',
+        borderRadius: 999,
+        background: '#F3EFE6',
+        border: '1px solid rgba(28, 26, 23, 0.08)',
+    },
+    userDot: {
+        width: 7,
+        height: 7,
+        borderRadius: '50%',
+        background: '#2E6F5E',
+        display: 'inline-block',
+    },
+    logoutBtn: {
+        background: '#FFFFFF',
+        color: '#524C43',
+        border: '1px solid rgba(28, 26, 23, 0.16)',
+        padding: '5px 12px',
+        borderRadius: 6,
+        cursor: 'pointer',
+        fontSize: 12,
+        fontWeight: 500,
+    },
+    loadingScreen: {
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        minHeight: '100vh',
+        background: '#FAF9F6',
+        color: '#766E64',
+        fontSize: 15,
+    },
 };
+
+function BrandMark() {
+    return (
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="20" height="20" rx="5" fill="#1C1A17" />
+            <path d="M6.5 14.5L9.5 11L12.5 13.5L17.5 7.5" stroke="#FAF9F6" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="17.5" cy="7.5" r="1.5" fill="#E05A47" />
+        </svg>
+    );
+}
 
 // ============================================================
 // App — 最外层组件
@@ -103,13 +158,13 @@ export default function App() {
 
     // 鉴权检查中 → 显示加载页
     if (authChecking) {
-        return <div style={styles.loadingScreen}>⏳ 正在验证登录状态...</div>;
+        return <div style={styles.loadingScreen}>正在验证登录状态...</div>;
     }
 
     // 未登录 → 只渲染登录页
     if (!isLoggedIn) {
         return (
-            <div style={{ minHeight: '100vh', background: '#f0f2f5' }}>
+            <div style={{ minHeight: '100vh', background: '#FAF9F6' }}>
                 <Routes>
                     <Route path="*" element={<LoginPage onLoginSuccess={handleLoginSuccess} />} />
                 </Routes>
@@ -119,18 +174,22 @@ export default function App() {
 
     // 已登录 → 渲染完整布局
     return (
-        <div style={{ minHeight: '100vh', background: '#f0f2f5' }}>
+        <div style={{ minHeight: '100vh', background: '#FAF9F6', color: '#1C1A17' }}>
             {/* 顶部导航栏 */}
             <header className="app-header" style={styles.header}>
-                <div>
-                    <h1 style={{ margin: 0, fontSize: 20 }}>🔥 Mini-Drop</h1>
-                    <span style={{ fontSize: 12, color: '#888' }}>性能分析平台</span>
+                <div style={styles.brandRow}>
+                    <BrandMark />
+                    <div style={styles.brandText}>
+                        <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: '-0.02em', color: '#1C1A17' }}>Mini-Drop</h1>
+                        <span style={{ fontSize: 12, color: '#766E64' }}>性能分析平台</span>
+                    </div>
                 </div>
                 <nav className="app-nav" style={styles.nav}>
                     <Link to="/" style={styles.navLink}>首页</Link>
-                    <span style={{ color: '#555' }}>|</span>
+                    <span style={{ color: 'rgba(28, 26, 23, 0.16)' }}>|</span>
                     <span style={styles.userInfo}>
-                        👤 {userName}
+                        <span style={styles.userDot} />
+                        {userName}
                     </span>
                     <button style={styles.logoutBtn} onClick={handleLogout}>退出</button>
                 </nav>

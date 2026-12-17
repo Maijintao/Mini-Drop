@@ -138,8 +138,8 @@ export default function TaskDiffPage() {
                 </div>
             </div>
 
-            {loading && <div style={S.loading}>⏳ 正在对比...</div>}
-            {error && <div style={{ ...S.loading, color: '#f44' }}>❌ {error}</div>}
+            {loading && <div style={S.loading}>正在对比...</div>}
+            {error && <div style={{ ...S.loading, color: '#b42318' }}>{error}</div>}
 
             {!loading && !error && data && (
                 <div style={S.card}>

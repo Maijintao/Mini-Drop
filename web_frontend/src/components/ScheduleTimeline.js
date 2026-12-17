@@ -165,7 +165,7 @@ export default function ScheduleTimeline({ sid }) {
         <>
             {/* 时间范围查询 */}
             <section style={S.card}>
-                <h3 style={{ marginTop: 0, marginBottom: 4 }}>🔍 时间范围查询</h3>
+                <h3 style={{ marginTop: 0, marginBottom: 4 }}>时间范围查询</h3>
                 <p style={S.hint}>
                     选择一段时间，查看该区间内触发的全部采集窗口；时间按浏览器本地时区显示：{browserTimeZoneLabel()}。
                 </p>
@@ -210,8 +210,8 @@ export default function ScheduleTimeline({ sid }) {
             </section>
 
             {/* 时间轴 */}
-            {loading && <div style={S.loading}>⏳ 加载时间轴...</div>}
-            {error && <div style={{ ...S.loading, color: '#b42318' }}>❌ {error}</div>}
+            {loading && <div style={S.loading}>加载时间轴...</div>}
+            {error && <div style={{ ...S.loading, color: '#b42318' }}>{error}</div>}
 
             {!loading && points.length > 0 && (
                 <section style={S.card}>

@@ -19,24 +19,29 @@ import { auth } from '../api';
 const styles = {
     container: {
         display: 'flex', justifyContent: 'center', alignItems: 'center',
-        minHeight: '100vh', background: '#f0f2f5',
+        minHeight: '100vh', background: '#FAF9F6', padding: 20,
     },
     card: {
-        background: '#fff', borderRadius: 12, padding: '40px 48px',
-        boxShadow: '0 4px 24px rgba(0,0,0,0.1)', width: 400, textAlign: 'center',
+        background: '#FFFFFF', borderRadius: 10, padding: '36px 40px',
+        border: '1px solid rgba(28, 26, 23, 0.12)',
+        boxShadow: '0 8px 24px -12px rgba(28, 26, 23, 0.12)', width: 390, textAlign: 'center',
     },
-    title: { fontSize: 28, fontWeight: 'bold', color: '#1a1a2e', marginBottom: 8 },
-    subtitle: { fontSize: 14, color: '#999', marginBottom: 32 },
+    brandMark: {
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12,
+    },
+    title: { fontSize: 24, fontWeight: 700, color: '#1C1A17', margin: '0 0 6px', letterSpacing: '-0.02em' },
+    subtitle: { fontSize: 13, color: '#766E64', margin: '0 0 28px' },
     input: {
-        width: '100%', padding: '10px 16px', border: '1px solid #ddd',
-        borderRadius: 6, fontSize: 15, marginBottom: 20, boxSizing: 'border-box',
+        width: '100%', padding: '10px 14px', border: '1px solid rgba(28, 26, 23, 0.18)',
+        borderRadius: 6, fontSize: 14, marginBottom: 16, boxSizing: 'border-box',
+        background: '#FAF9F6', color: '#1C1A17',
     },
     btn: {
-        width: '100%', padding: '12px', background: '#4a6cf7', color: '#fff',
-        border: 'none', borderRadius: 6, fontSize: 16, cursor: 'pointer',
+        width: '100%', padding: '11px', background: '#1C1A17', color: '#FAF9F6',
+        border: 'none', borderRadius: 6, fontSize: 14, fontWeight: 600, cursor: 'pointer',
     },
-    error: { color: '#f44336', fontSize: 13, marginTop: 12 },
-    hint: { fontSize: 12, color: '#ccc', marginTop: 24 },
+    error: { color: '#B42318', fontSize: 13, marginTop: 12 },
+    hint: { fontSize: 12, color: '#8E867B', marginTop: 22 },
 };
 
 export default function LoginPage({ onLoginSuccess }) {
@@ -100,7 +105,14 @@ export default function LoginPage({ onLoginSuccess }) {
     return (
         <div style={styles.container}>
             <div style={styles.card}>
-                <h1 style={styles.title}>🔥 Mini-Drop</h1>
+                <div style={styles.brandMark}>
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <rect x="2" y="2" width="20" height="20" rx="5" fill="#1C1A17" />
+                        <path d="M6.5 14.5L9.5 11L12.5 13.5L17.5 7.5" stroke="#FAF9F6" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                        <circle cx="17.5" cy="7.5" r="1.5" fill="#E05A47" />
+                    </svg>
+                </div>
+                <h1 style={styles.title}>Mini-Drop</h1>
                 <p style={styles.subtitle}>性能分析平台 · 登录</p>
                 <input
                     style={styles.input}

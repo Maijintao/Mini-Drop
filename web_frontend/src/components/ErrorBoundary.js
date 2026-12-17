@@ -59,7 +59,7 @@ export default class ErrorBoundary extends React.Component {
             return (
                 <div style={styles.container}>
                     <div style={styles.card}>
-                        <h1 style={styles.title}>⚠️ 页面出错了</h1>
+                        <h1 style={styles.title}>页面出错了</h1>
                         <p style={styles.message}>
                             应用遇到了意外的渲染错误，请尝试刷新页面。<br />
                             如果问题持续存在，请联系管理员。
